@@ -1,226 +1,189 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>声音频谱提取与情绪分析（文件 + 麦克风）</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>🎵 声音频谱与情绪分析系统 (H5兼容)</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <style>
-        body{font-family:system-ui,-apple-system,Segoe UI,Roboto,'Helvetica Neue',Arial;margin:18px;background:#f7f8fb;color:#111}
-        .container{max-width:1000px;margin:0 auto}
-        h1{font-size:20px}
-        .row{display:flex;gap:12px;align-items:center}
-        canvas{background:#000;border-radius:6px;width:100%;height:200px}
-        .controls{margin:10px 0;display:flex;gap:8px;flex-wrap:wrap}
-        .box{background:white;padding:12px;border-radius:8px;box-shadow:0 6px 18px rgba(0,0,0,0.06)}
-        label{display:inline-block;margin-bottom:6px}
-        button{padding:8px 12px;border-radius:6px;border:1px solid #ddd;background:#fff;cursor:pointer}
-        button:disabled{opacity:.5;cursor:not-allowed}
-        .result{font-weight:700;font-size:18px;margin-top:8px}
-        pre{white-space:pre-wrap;background:#0b1220;color:#cfe8ff;padding:10px;border-radius:6px}
+        :root{--bg:#061419;--accent:#00eaff;--muted:#94a3b8}
+        html,body{height:100%;margin:0;font-family:system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial;background:linear-gradient(180deg,#021212 0%, #07121a 100%);color:#e6f7ff}
+        .wrap{max-width:980px;margin:18px auto;padding:16px}
+        h1{color:var(--accent);font-size:20px;margin:6px 0 12px}
+        .controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+        input[type=file]{padding:8px;border-radius:8px;border:0;background:#052426;color:#e6f7ff}
+        button{background:var(--accent);border:none;color:#002; padding:8px 12px;border-radius:8px;cursor:pointer}
+        button[disabled]{opacity:.5;cursor:not-allowed}
+        .vis{display:grid;grid-template-columns:1fr;gap:12px;margin-top:12px}
+        canvas{width:100%;height:200px;background:#000;border-radius:8px}
+        .charts{display:flex;flex-direction:column;gap:12px}
+        .small{font-size:13px;color:var(--muted)}
+        footer{margin-top:16px;color:var(--muted);font-size:13px}
+        @media(min-width:900px){ .vis{grid-template-columns:1fr 1fr} .charts{flex-direction:row} canvas{height:220px} }
     </style>
 </head>
 <body>
-<div class="container">
-    <h1>声音频谱提取与情绪分析（文件上传 + 麦克风实时）</h1>
-    <p>两种模式：上传音频文件 或 使用麦克风实时分析。</p>
-
-    <div class="box">
-        <label>选择模式：</label>
-        <div class="controls">
-            <button id="micBtn">🎙️ 使用麦克风分析</button>
-            <button id="stopMicBtn" disabled>停止麦克风</button>
-            <input id="file" type="file" accept="audio/*" />
-            <button id="playBtn" disabled>播放（文件）</button>
-            <button id="stopBtn" disabled>停止播放</button>
-            <button id="extractBtn" disabled>仅提取 & 分析（文件）</button>
-        </div>
+<div class="wrap">
+    <h1>🎵 声音频谱与情绪分析系统 (H5兼容)</h1>
+    <div class="controls">
+        <input id="audioFile" type="file" accept="audio/*">
+        <button id="playFile">▶ 播放文件</button>
+        <button id="stopFile">⏹ 停止播放</button>
+        <button id="startMic">🎙️ 开始麦克风</button>
+        <button id="stopMic">⏹ 停止麦克风</button>
+        <button id="downloadCSV">⬇️ 下载CSV</button>
     </div>
+    <div class="small">提示：允许麦克风访问以进行实时分析。支持手机与现代浏览器。</div>
 
-    <div style="display:grid;grid-template-columns:1fr;gap:12px;margin-top:12px">
+    <div class="vis">
         <div class="box">
-            <label>波形</label>
+            <label class="small">波形</label>
             <canvas id="waveCanvas"></canvas>
         </div>
         <div class="box">
-            <label>频谱</label>
+            <label class="small">频谱</label>
             <canvas id="specCanvas"></canvas>
         </div>
-        <div class="box">
-            <label>特征（RMS / Centroid / MFCC）</label>
-            <pre id="features">尚未提取</pre>
-        </div>
-        <div class="box">
-            <label>情绪判断</label>
-            <div id="emotion" class="result">暂无结果</div>
+        <div style="grid-column:1/3" class="charts">
+            <div>
+                <label class="small">实时情绪曲线</label>
+                <canvas id="lineChart"></canvas>
+            </div>
+            <div>
+                <label class="small">情绪占比</label>
+                <canvas id="pieChart"></canvas>
+            </div>
         </div>
     </div>
+
+    <footer>情绪检测采用轻量启发式算法（能量+频谱中心）。为最佳效果，请使用干净的人声录音。</footer>
 </div>
 
-<script src="https://unpkg.com/meyda/dist/web/meyda.min.js"></script>
 <script>
-    let audioContext, analyser, sourceNode, micStream, meydaAnalyzer, rafId;
-    let audioBuffer = null;
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+    const audioCtx = new AudioContextClass();
+    let sourceNode = null;
+    let analyser = audioCtx.createAnalyser(); analyser.fftSize = 2048;
+    let micStream = null;
+    let raf = null;
 
-    const fileInput = document.getElementById('file');
-    const playBtn = document.getElementById('playBtn');
-    const stopBtn = document.getElementById('stopBtn');
-    const extractBtn = document.getElementById('extractBtn');
-    const micBtn = document.getElementById('micBtn');
-    const stopMicBtn = document.getElementById('stopMicBtn');
+    const waveCanvas = document.getElementById('waveCanvas'); const waveCtx = waveCanvas.getContext('2d');
+    const specCanvas = document.getElementById('specCanvas'); const specCtx = specCanvas.getContext('2d');
+    function resizeCanvases(){[waveCanvas,specCanvas].forEach(c=>{c.width = c.clientWidth * devicePixelRatio; c.height = c.clientHeight * devicePixelRatio;});}
+    window.addEventListener('resize', resizeCanvases); resizeCanvases();
 
-    const waveCanvas = document.getElementById('waveCanvas');
-    const specCanvas = document.getElementById('specCanvas');
-    const featuresPre = document.getElementById('features');
-    const emotionDiv = document.getElementById('emotion');
+    const emotions = ['快乐','中性','悲伤','生气'];
+    let samples = [];
 
-    const waveCtx = waveCanvas.getContext('2d');
-    const specCtx = specCanvas.getContext('2d');
+    const lineCtx = document.getElementById('lineChart').getContext('2d');
+    const lineChart = new Chart(lineCtx,{
+        type:'line', data:{labels:[],datasets:[{label:'能量 (归一化)',data:[],borderColor:'#00eaff',fill:false}]}, options:{animation:false,plugins:{legend:{display:false}},scales:{y:{min:0,max:1}}}
+    });
+    const pieCtx = document.getElementById('pieChart').getContext('2d');
+    const pieChart = new Chart(pieCtx,{ type:'pie', data:{labels:emotions,datasets:[{data:[0,0,0,0],backgroundColor:['#4CAF50','#9E9E9E','#2196F3','#F44336']}]}, options:{animation:false} });
 
-    function ensureAudioContext(){
-        if(!audioContext) audioContext = new (window.AudioContext || window.webkitAudioContext)();
+    const fileIn = document.getElementById('audioFile');
+    const playFileBtn = document.getElementById('playFile');
+    const stopFileBtn = document.getElementById('stopFile');
+    const startMicBtn = document.getElementById('startMic');
+    const stopMicBtn = document.getElementById('stopMic');
+    const downloadBtn = document.getElementById('downloadCSV');
+
+    let currentBuffer = null;
+    function spectralCentroid(freqData, sampleRate, fftSize){
+        let num=0, den=0; const binCount = freqData.length;
+        for(let i=0;i<binCount;i++){ const mag = freqData[i]; const freq = i * sampleRate / (2*binCount); num += freq * mag; den += mag; }
+        return den? num/den : 0;
+    }
+    function detectEmotion(avgEnergy, centroid){
+        const e = avgEnergy/255;
+        if(e>0.7 && centroid>2000) return '生气';
+        if(e>0.5 && centroid>1400) return '快乐';
+        if(e<0.2 && centroid<1000) return '悲伤';
+        return '中性';
     }
 
-    // 文件加载
-    fileInput.addEventListener('change', async (e) => {
-        const f = e.target.files && e.target.files[0];
-        if(!f) return;
-        ensureAudioContext();
-        const array = await f.arrayBuffer();
-        audioBuffer = await audioContext.decodeAudioData(array.slice(0));
-        playBtn.disabled = false; extractBtn.disabled = false;
-        featuresPre.textContent = '音频已加载，长度：' + audioBuffer.duration.toFixed(2) + ' 秒';
-        drawWaveform(audioBuffer);
+    function visualize(){
+        const bufferLength = analyser.frequencyBinCount;
+        const timeData = new Uint8Array(bufferLength);
+        const freqData = new Uint8Array(bufferLength);
+        analyser.getByteTimeDomainData(timeData);
+        analyser.getByteFrequencyData(freqData);
+
+        waveCtx.fillStyle = '#000'; waveCtx.fillRect(0,0,waveCanvas.width,waveCanvas.height);
+        waveCtx.lineWidth = 2*devicePixelRatio; waveCtx.strokeStyle = '#00eaff'; waveCtx.beginPath();
+        const slice = waveCanvas.width / bufferLength; let x=0;
+        for(let i=0;i<bufferLength;i++){ const v = timeData[i]/128.0; const y = v * waveCanvas.height/2; if(i===0) waveCtx.moveTo(x,y); else waveCtx.lineTo(x,y); x+=slice; }
+        waveCtx.lineTo(waveCanvas.width, waveCanvas.height/2); waveCtx.stroke();
+
+        const w = specCanvas.width, h = specCanvas.height;
+        const img = specCtx.getImageData(1,0,w-1,h); specCtx.putImageData(img,0,0);
+        for(let y=0;y<h;y++){ const idx = Math.floor((y/h) * freqData.length); const v = freqData[idx]; specCtx.fillStyle = `rgb(${v},${v},${v})`; specCtx.fillRect(w-1, h-y, 1, 1); }
+
+        const avgEnergy = freqData.reduce((a,b)=>a+b,0)/freqData.length;
+        const cent = spectralCentroid(freqData, audioCtx.sampleRate, analyser.fftSize);
+        const emo = detectEmotion(avgEnergy, cent);
+        const t = Date.now();
+        samples.push({t, energy: avgEnergy, centroid: cent, emotion: emo});
+
+        const normE = Math.min(1, avgEnergy/255);
+        lineChart.data.labels.push(''); lineChart.data.datasets[0].data.push(normE);
+        if(lineChart.data.labels.length>80){ lineChart.data.labels.shift(); lineChart.data.datasets[0].data.shift(); }
+        lineChart.update('none');
+
+        const counts = {'快乐':0,'中性':0,'悲伤':0,'生气':0}; samples.forEach(s=>counts[s.emotion]++);
+        const total = Math.max(1, samples.length);
+        pieChart.data.datasets[0].data = emotions.map(e => Math.round((counts[e]/total)*100));
+        pieChart.update('none');
+
+        raf = requestAnimationFrame(visualize);
+    }
+
+    function startAnalyzing(source){ source.connect(analyser); visualize(); }
+
+    fileIn.addEventListener('change', async (e)=>{
+        const f = e.target.files[0]; if(!f) return;
+        const ab = await f.arrayBuffer(); currentBuffer = await audioCtx.decodeAudioData(ab.slice(0));
     });
+    playFileBtn.addEventListener('click', ()=>{
+        if(!currentBuffer) return alert('请先加载音频文件');
+        stopAll();
+        sourceNode = audioCtx.createBufferSource(); sourceNode.buffer = currentBuffer; sourceNode.loop=false;
+        sourceNode.connect(analyser); analyser.connect(audioCtx.destination);
+        sourceNode.start(); visualize();
+        sourceNode.onended = ()=>{ stopAll(); };
+    });
+    stopFileBtn.addEventListener('click', stopAll);
 
-    playBtn.onclick = () => audioBuffer && startPlaybackAndAnalysis(true);
-    stopBtn.onclick = stopPlaybackAndAnalysis;
-    extractBtn.onclick = () => audioBuffer && startPlaybackAndAnalysis(false);
-
-    // 麦克风模式
-    micBtn.onclick = async () => {
-        ensureAudioContext();
-        try {
-            micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-            const micSource = audioContext.createMediaStreamSource(micStream);
-            analyser = audioContext.createAnalyser();
-            analyser.fftSize = 2048;
+    startMicBtn.addEventListener('click', async ()=>{
+        stopAll();
+        try{
+            micStream = await navigator.mediaDevices.getUserMedia({audio:true});
+            const micSource = audioCtx.createMediaStreamSource(micStream);
             micSource.connect(analyser);
-
-            meydaAnalyzer = Meyda.createMeydaAnalyzer({
-                audioContext,
-                source: micSource,
-                bufferSize: 1024,
-                featureExtractors: ['rms','spectralCentroid','mfcc','zcr'],
-                callback: featuresCallback
-            });
-            meydaAnalyzer.start();
-            drawSpectrogram(analyser);
-            micBtn.disabled = true;
-            stopMicBtn.disabled = false;
-            emotionDiv.textContent = '实时分析中...';
-        } catch(err){
-            alert('无法访问麦克风：' + err);
-        }
-    };
-
-    stopMicBtn.onclick = () => {
-        if(meydaAnalyzer) meydaAnalyzer.stop();
-        if(micStream){ micStream.getTracks().forEach(t=>t.stop()); micStream=null; }
-        cancelAnimationFrame(rafId);
-        micBtn.disabled = false;
-        stopMicBtn.disabled = true;
-        emotionDiv.textContent = '麦克风已停止';
-    };
-
-    // 绘制波形
-    function drawWaveform(buffer){
-        const c = waveCanvas, ctx = waveCtx;
-        const w = c.width = c.clientWidth * devicePixelRatio;
-        const h = c.height = c.clientHeight * devicePixelRatio;
-        ctx.fillStyle = '#0b1220'; ctx.fillRect(0,0,w,h);
-        ctx.strokeStyle = '#7be9ff'; ctx.lineWidth = 1.5 * devicePixelRatio;
-        const data = buffer.getChannelData(0);
-        const step = Math.ceil(data.length / w);
-        ctx.beginPath();
-        for(let i=0;i<w;i++){
-            const slice = data.slice(i*step, (i+1)*step);
-            const min = Math.min(...slice), max = Math.max(...slice);
-            ctx.moveTo(i, (1+min)*h/2);
-            ctx.lineTo(i, (1+max)*h/2);
-        }
-        ctx.stroke();
-    }
-
-    // 文件模式：播放 & 分析
-    function startPlaybackAndAnalysis(playSound){
-        stopPlaybackAndAnalysis();
-        ensureAudioContext();
-        sourceNode = audioContext.createBufferSource();
-        sourceNode.buffer = audioBuffer;
-        analyser = audioContext.createAnalyser(); analyser.fftSize = 2048;
-        const gainNode = audioContext.createGain(); gainNode.gain.value = playSound ? 1 : 0;
-        sourceNode.connect(analyser);
-        analyser.connect(gainNode);
-        gainNode.connect(audioContext.destination);
-        meydaAnalyzer = Meyda.createMeydaAnalyzer({
-            audioContext,
-            source: analyser,
-            bufferSize: 1024,
-            featureExtractors: ['rms','spectralCentroid','mfcc','zcr'],
-            callback: featuresCallback
-        });
-        meydaAnalyzer.start();
-        drawSpectrogram(analyser);
-        sourceNode.start(0);
-        playBtn.disabled = true; stopBtn.disabled = false;
-        sourceNode.onended = stopPlaybackAndAnalysis;
-    }
-
-    function stopPlaybackAndAnalysis(){
-        cancelAnimationFrame(rafId);
-        if(sourceNode){ try{sourceNode.stop();}catch{} sourceNode.disconnect(); }
-        if(meydaAnalyzer) meydaAnalyzer.stop();
-        playBtn.disabled = false; stopBtn.disabled = true;
-    }
-
-    // 绘制实时频谱
-    function drawSpectrogram(analyser){
-        const c = specCanvas, ctx = specCtx;
-        const w = c.width = c.clientWidth * devicePixelRatio;
-        const h = c.height = c.clientHeight * devicePixelRatio;
-        ctx.fillStyle = 'black'; ctx.fillRect(0,0,w,h);
-        const freqData = new Float32Array(analyser.frequencyBinCount);
-        function loop(){
-            analyser.getFloatFrequencyData(freqData);
-            const imageData = ctx.getImageData(1,0,w-1,h);
-            ctx.putImageData(imageData,0,0);
-            for(let y=0;y<h;y++){
-                const idx = Math.floor((1 - y/h)*(freqData.length-1));
-                const val = Math.max(0, Math.min(1, (freqData[idx]+140)/140));
-                const shade = Math.floor(val*255);
-                ctx.fillStyle = `rgb(${shade},${shade},${shade})`;
-                ctx.fillRect(w-1,y,1,1);
-            }
-            rafId = requestAnimationFrame(loop);
-        }
-        loop();
-    }
-
-    // 特征回调 & 情绪判断
-    function featuresCallback(f){
-        if(!f) return;
-        featuresPre.textContent = `RMS: ${f.rms.toFixed(4)}\nCentroid: ${f.spectralCentroid.toFixed(2)}\nMFCC0: ${f.mfcc?f.mfcc[0].toFixed(2):'N/A'}\nZCR: ${f.zcr.toFixed(4)}`;
-        const rms = f.rms, cent = f.spectralCentroid, mfcc0 = f.mfcc?f.mfcc[0]:0;
-        let emo = '中性 / 平静';
-        if(rms>0.04 && cent>2000) emo = '兴奋 / 生气';
-        else if(rms<0.01 && cent<1000) emo = '悲伤';
-        else if(!rms>0.04 && mfcc0>40) emo = '愉快 / 明亮';
-        emotionDiv.textContent = emo;
-    }
-
-    window.addEventListener('resize', ()=>{
-        [waveCanvas,specCanvas].forEach(c=>{c.width=c.clientWidth*devicePixelRatio;c.height=c.clientHeight*devicePixelRatio;});
+            visualize();
+        }catch(err){ alert('麦克风错误: '+err.message); }
     });
+    stopMicBtn.addEventListener('click', stopAll);
+
+    function stopAll(){
+        if(sourceNode){ try{sourceNode.stop();}catch{} sourceNode.disconnect(); sourceNode=null; }
+        if(micStream){ micStream.getTracks().forEach(t=>t.stop()); micStream=null; }
+        try{ analyser.disconnect(); }catch(e){}
+        if(raf) cancelAnimationFrame(raf); raf=null;
+    }
+
+    downloadBtn.addEventListener('click', ()=>{
+        if(samples.length===0) return alert('没有可导出的数据');
+        const rows = [['时间戳(ms)','ISO时间','能量','频谱中心(Hz)','情绪']];
+        samples.forEach(s=> rows.push([s.t,new Date(s.t).toISOString(),s.energy.toFixed(2),Math.round(s.centroid),s.emotion]));
+        const csv = rows.map(r=>r.map(v=>`"${v}"`).join(',')).join('\n');
+        const blob = new Blob([csv],{type:'text/csv;charset=utf-8;'});
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a'); a.href = url; a.download = '情绪分析数据.csv'; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+    });
+
+    (function initBlank(){ const w=waveCanvas.width,h=waveCanvas.height; waveCtx.fillStyle='#001213'; waveCtx.fillRect(0,0,w,h); specCtx.fillStyle='#001213'; specCtx.fillRect(0,0,specCanvas.width,specCanvas.height); })();
 </script>
 </body>
 </html>
